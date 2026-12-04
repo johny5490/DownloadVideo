@@ -22,7 +22,7 @@ java {
 }
 
 application {
-    mainClass = 'jny.downloadVideo.Main'
+    mainClass = 'jny.downloadVideo.MovieffmDownloader'
 }
 
 tasks.withType(JavaCompile).configureEach {

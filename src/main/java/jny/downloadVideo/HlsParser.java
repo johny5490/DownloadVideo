@@ -250,6 +250,13 @@ public final class HlsParser {
         return sources.get(0);
     }
 
+    /** 依畫質排序（數值越高畫質越高），供 fallback 時由高到低嘗試。 */
+    public static List<VideoSource> sortedByQuality(List<VideoSource> sources) {
+        List<VideoSource> sorted = new ArrayList<>(sources);
+        sorted.sort((a, b) -> Integer.compare(qualityRank(b.qname()), qualityRank(a.qname())));
+        return sorted;
+    }
+
     /** 估算畫質排名（數值越高畫質越高）。 */
     private static int qualityRank(String qname) {
         if (qname == null) {

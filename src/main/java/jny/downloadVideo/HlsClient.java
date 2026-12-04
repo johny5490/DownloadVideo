@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
@@ -30,12 +31,21 @@ public final class HlsClient {
     }
 
     public String fetchText(String url) {
+        return fetchText(url, null);
+    }
+
+    public String fetchText(String url, Map<String, String> headers) {
         try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                    .header("User-Agent", Main.USER_AGENT)
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                    .header("User-Agent", MovieffmDownloader.USER_AGENT)
                     .timeout(Duration.ofSeconds(30))
-                    .GET()
-                    .build();
+                    .GET();
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    builder.header(e.getKey(), e.getValue());
+                }
+            }
+            HttpRequest req = builder.build();
             HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() != 200) {
                 throw new RuntimeException("HTTP 錯誤 " + resp.statusCode() + " 抓取 " + url);
@@ -47,14 +57,23 @@ public final class HlsClient {
     }
 
     public byte[] fetchBytes(String url) {
+        return fetchBytes(url, null);
+    }
+
+    public byte[] fetchBytes(String url, Map<String, String> headers) {
         Exception lastError = null;
         for (int attempt = 1; attempt <= 3; attempt++) {
             try {
-                HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                        .header("User-Agent", Main.USER_AGENT)
+                HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                        .header("User-Agent", MovieffmDownloader.USER_AGENT)
                         .timeout(Duration.ofSeconds(90))
-                        .GET()
-                        .build();
+                        .GET();
+                if (headers != null) {
+                    for (Map.Entry<String, String> e : headers.entrySet()) {
+                        builder.header(e.getKey(), e.getValue());
+                    }
+                }
+                HttpRequest req = builder.build();
                 HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
                 if (resp.statusCode() != 200) {
                     throw new RuntimeException("HTTP 錯誤 " + resp.statusCode() + " 抓取 " + url);

@@ -2,11 +2,14 @@ package jny.downloadVideo;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.Writer;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,8 +17,9 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.logging.FileHandler;
+import java.util.logging.Handler;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
 
@@ -50,16 +54,66 @@ public final class JavdayDownloader {
             "Sec-Fetch-Mode", "no-cors",
             "Sec-Fetch-Site", "cross-site");
 
+    /** 使用 UTF-8 寫入的 Log Handler。 */
+    private static final class Utf8FileHandler extends Handler {
+        private final Path file;
+        private Writer writer;
+
+        Utf8FileHandler(Path file) throws IOException {
+            this.file = file;
+            this.writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            synchronized (this) {
+                if (writer == null) {
+                    return;
+                }
+                try {
+                    writer.write(getFormatter().format(record));
+                    writer.write(System.lineSeparator());
+                    writer.flush();
+                } catch (IOException e) {
+                    // ignore
+                }
+            }
+        }
+
+        @Override
+        public void flush() {
+            if (writer != null) {
+                try {
+                    writer.flush();
+                } catch (IOException e) {
+                    // ignore
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            if (writer != null) {
+                try {
+                    writer.close();
+                } catch (IOException e) {
+                    // ignore
+                }
+                writer = null;
+            }
+        }
+    }
+
     private static Logger createFileLogger() {
         try {
             Path logDir = Path.of("log").toAbsolutePath().normalize();
             Files.createDirectories(logDir);
-            File logFile = logDir.resolve("javday-" + java.time.LocalDate.now() + ".log").toFile();
-            FileHandler fileHandler = new FileHandler(logFile.getAbsolutePath(), true);
-            fileHandler.setFormatter(new SimpleFormatter());
+            Path logPath = logDir.resolve("javday-" + java.time.LocalDate.now() + ".log");
+            Utf8FileHandler handler = new Utf8FileHandler(logPath);
+            handler.setFormatter(new SimpleFormatter());
             Logger logger = Logger.getLogger(JavdayDownloader.class.getName());
             logger.setUseParentHandlers(false);
-            logger.addHandler(fileHandler);
+            logger.addHandler(handler);
             logger.setLevel(Level.INFO);
             return logger;
         } catch (Exception e) {
@@ -69,9 +123,9 @@ public final class JavdayDownloader {
 
     public static void main(String[] args) {
         // Javday 範例下載：https://javday.app/videos/MIDA881/
-        String url = "https://javday.app/videos/MIDA881/";
+        String url = "https://javday.app/videos/START547/";
         String quality = null;
-        String output = "MIDA881.mp4";
+        String output = "START-547 老婆回娘家時，和兒子的幼稚園美人老師在自家密會然後1星期抽插搞翻天的絶倫出軌做愛 宮島芽衣.mp4";
         String manualSource = null;
         try {
             run(url, quality, output, manualSource);

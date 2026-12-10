@@ -117,9 +117,9 @@ public final class MovieffmDownloader {
 
     public static void main(String[] args) {
         // TODO: 之後可以改成根據 args 傳入，這裡先寫死範例參數
-        String url = "https://www.mvffm.net/movies/other-mommy/";
+        String url = "https://www.mvffm.net/movies/the-man-with-the-bag/";
         String quality = null;
-        String output = "另一個媽咪.mp4";
+        String output = "搶救聖誕劫.mp4";
         String manualSource = null;
         try {
             run(url, quality, output, manualSource);

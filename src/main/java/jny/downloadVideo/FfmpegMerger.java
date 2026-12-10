@@ -26,7 +26,7 @@ public final class FfmpegMerger {
         if (env != null && !env.isBlank()) {
             return env;
         }
-        return "D:\\project\\AutoSrt\\tools\\ffmpeg.exe";
+        return "../AutoSrt/tools/ffmpeg.exe";
     }
 
     public static void merge(List<Path> segments, Path output) throws IOException, InterruptedException {

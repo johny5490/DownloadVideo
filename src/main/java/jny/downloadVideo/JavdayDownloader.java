@@ -123,9 +123,9 @@ public final class JavdayDownloader {
 
     public static void main(String[] args) {
         // Javday 範例下載：https://javday.app/videos/MIDA881/
-        String url = "https://javday.app/videos/START547/";
+        String url = "https://javday.app/videos/MUKD587/";
         String quality = null;
-        String output = "START-547 老婆回娘家時，和兒子的幼稚園美人老師在自家密會然後1星期抽插搞翻天的絶倫出軌做愛 宮島芽衣.mp4";
+        String output = "MUKD-587 ラブラブ青春カップルの、彼氏に言えない秘密の日。 大好きな彼氏に誕生日プレゼントを買う為に私は知らないオジサンに春を売った。 小野寺舞.mp4";
         String manualSource = null;
         try {
             run(url, quality, output, manualSource);

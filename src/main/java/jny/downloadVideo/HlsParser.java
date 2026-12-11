@@ -31,7 +31,12 @@ public final class HlsParser {
     }
 
     /** Movieffm 網頁內的一個影片來源。 */
-    public record VideoSource(String url, int source, int ep, String type, String qname) {
+    public record VideoSource(String url, int source, int ep, String type, String qname, String tuijian) {
+        public VideoSource {
+            if (tuijian == null) {
+                tuijian = "";
+            }
+        }
     }
 
     private static final Pattern STREAM_INF = Pattern.compile("^#EXT-X-STREAM-INF(?::[\\s]*(.*))?$");
@@ -213,9 +218,26 @@ public final class HlsParser {
             if (a.find()) {
                 qname = a.group(1);
             }
-            sources.add(new VideoSource(decodeBase64Url(urlB64), source, ep, type, qname));
+            sources.add(new VideoSource(decodeBase64Url(urlB64), source, ep, type, qname, ""));
         }
         return sources;
+    }
+
+    /** 從播放器 HTML 來源清單解析推薦資訊（data-idx → tuijian，例如 "推薦3" / "海外推薦19"）。 */
+    public static Map<Integer, String> parseTuijianMap(String html) {
+        Map<Integer, String> tuijianMap = new HashMap<>();
+        if (html == null) {
+            return tuijianMap;
+        }
+        Matcher m = Pattern.compile("<li[^>]*data-idx='(\\d+)'[^>]*>.*?tuijian'>([^<]*)</span>", Pattern.DOTALL).matcher(html);
+        while (m.find()) {
+            try {
+                tuijianMap.put(Integer.parseInt(m.group(1)), m.group(2));
+            } catch (NumberFormatException ignored) {
+                // ignore
+            }
+        }
+        return tuijianMap;
     }
 
     /** 依畫質選擇影片來源（如 "720P"），未指定則選取畫質最高者。 */

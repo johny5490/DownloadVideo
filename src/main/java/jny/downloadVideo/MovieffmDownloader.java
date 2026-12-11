@@ -43,7 +43,7 @@ import javax.crypto.spec.SecretKeySpec;
  */
 public final class MovieffmDownloader {
 
-    private static final Logger LOG = createFileLogger();
+    static final Logger LOG = createFileLogger();
 
     static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -98,7 +98,7 @@ public final class MovieffmDownloader {
         }
     }
 
-    private static Logger createFileLogger() {
+    static Logger createFileLogger() {
         try {
             Path logDir = Path.of("log").toAbsolutePath().normalize();
             Files.createDirectories(logDir);
@@ -175,7 +175,7 @@ public final class MovieffmDownloader {
         for (HlsParser.VideoSource chosen : candidates) {
             try {
                 LOG.info("影片來源資訊: url=" + chosen.url() + ", source=" + chosen.source() + ", ep=" + chosen.ep() + ", type=" + chosen.type() + ", qname=" + chosen.qname() + ", recommend=" + isRecommended(chosen));
-                return downloadFromSource(client, chosen, quality, output);
+                return downloadFromSource(client, url, chosen, quality, output);
             } catch (Exception e) {
                 lastError = e;
                 LOG.warning("來源 " + chosen.url() + " 下載失敗，將嘗試下一個來源：" + e.getMessage());
@@ -184,33 +184,41 @@ public final class MovieffmDownloader {
         throw new RuntimeException("所有可用來源皆下載失敗", lastError);
     }
 
-    /** 將手動指定的來源轉為 VideoSource（支援來源索引或完整網址）。 */
+    /** 將手動指定的來源轉為 VideoSource（支援來源編號 source id 或完整網址）。 */
     private static HlsParser.VideoSource resolveManualSource(List<HlsParser.VideoSource> sources, String manualSource) {
         String m = manualSource.trim();
         if (m.matches("\\d+")) {
-            int idx = Integer.parseInt(m);
-            if (idx < 0 || idx >= sources.size()) {
-                throw new IllegalStateException("來源索引不存在: " + idx + "（目前解析到 " + sources.size() + " 筆來源，可用來源索引（如 0）指定）");
+            int sid = Integer.parseInt(m);
+            for (HlsParser.VideoSource s : sources) {
+                if (s.source() == sid) {
+                    return s;
+                }
             }
-            return sources.get(idx);
+            throw new IllegalStateException("找不到來源 id: " + sid + "（目前解析到 " + sources.size() + " 筆來源，可用來源 id（如 0）指定）");
         }
-        return new HlsParser.VideoSource(m, 0, 0, "manual", "");
+        return new HlsParser.VideoSource(m, 0, 0, "manual", "", "");
     }
 
     /** 依指定來源下載影片：抓取 HLS、下載並解密分段、用 ffmpeg 合併。 */
-    private static Path downloadFromSource(HttpClient client, HlsParser.VideoSource chosen, String quality, String output) throws Exception {
+    private static Path downloadFromSource(HttpClient client, String url, HlsParser.VideoSource chosen, String quality, String output) throws Exception {
         LOG.info("選擇 HLS 片源: " + chosen.url());
-        String mediaContent = new HlsClient(client).fetchText(chosen.url());
-        URI baseUri = URI.create(chosen.url());
+        return downloadHls(client, chosen.url(), quality, output, url);
+    }
+
+    /** 下載指定 HLS 網址的影片；Master Playlist 依畫質選擇（quality 未指定時選最高畫質）。 */
+    static Path downloadHls(HttpClient client, String hlsUrl, String quality, String output, String refererUrl) throws Exception {
+        LOG.info("選擇 HLS 片源: " + hlsUrl);
+        String mediaContent = new HlsClient(client).fetchText(hlsUrl, JavdayDownloader.browserHeaders(refererUrl));
+        URI baseUri = URI.create(hlsUrl);
         List<HlsParser.StreamInfo> mediaStreams = HlsParser.parseMaster(mediaContent, baseUri);
-        String mediaUrl = chosen.url();
+        String mediaUrl = hlsUrl;
         if (!mediaStreams.isEmpty()) {
             // 來源本身是 Master Playlist，需要再選取一個 Media Playlist
             HlsParser.StreamInfo stream = HlsParser.chooseBest(mediaStreams, quality);
             mediaUrl = stream.uri().toString();
             LOG.info("選擇實際 HLS 片源: " + mediaUrl);
         }
-        mediaContent = new HlsClient(client).fetchText(mediaUrl);
+        mediaContent = new HlsClient(client).fetchText(mediaUrl, JavdayDownloader.browserHeaders(refererUrl));
         URI mediaBaseUri = URI.create(mediaUrl);
         HlsParser.MediaPlaylist media = HlsParser.parseMedia(mediaContent, mediaBaseUri);
 
@@ -223,10 +231,10 @@ public final class MovieffmDownloader {
             for (int i = 0; i < media.segmentUris().size(); i++) {
                 String segUriStr = media.segmentUris().get(i);
                 URI segUri = mediaBaseUri.resolve(segUriStr);
-                byte[] data = new HlsClient(client).fetchBytes(segUri.toString());
+                byte[] data = new HlsClient(client).fetchBytes(segUri.toString(), JavdayDownloader.browserHeaders(refererUrl));
                 byte[] payload = data;
                 if (media.keyMethod() != null) {
-                    byte[] key = fetchKey(client, mediaBaseUri, media.keyMethod(), media.keyUri());
+                    byte[] key = fetchKey(client, mediaBaseUri, media.keyMethod(), media.keyUri(), refererUrl);
                     byte[] ivForSeg = ivForSegment(iv, i);
                     payload = decryptAes128(data, key, ivForSeg);
                 }
@@ -273,7 +281,7 @@ public final class MovieffmDownloader {
         return s.qname() != null && s.qname().contains("推薦");
     }
 
-    private static byte[] fetchKey(HttpClient client, URI baseUri, String method, String keyUriStr) {
+    private static byte[] fetchKey(HttpClient client, URI baseUri, String method, String keyUriStr, String refererUrl) {
         if (!"AES-128".equalsIgnoreCase(method == null ? "" : method.trim())) {
             throw new IllegalStateException("不支援的加密方式: " + method);
         }
@@ -294,7 +302,7 @@ public final class MovieffmDownloader {
         }
         URI keyUri = URI.create(uriAttr);
         String resolved = keyUri.isAbsolute() ? keyUri.toString() : baseUri.resolve(keyUri).toString();
-        return new HlsClient(client).fetchBytes(resolved);
+        return new HlsClient(client).fetchBytes(resolved, JavdayDownloader.browserHeaders(refererUrl));
     }
 
     private static byte[] parseIv(String ivAttr) {

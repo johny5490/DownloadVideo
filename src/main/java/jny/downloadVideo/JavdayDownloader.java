@@ -4,13 +4,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.Writer;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +26,7 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Javday 影片下載器（範例來源：https://javday.app/videos/MIDA881/）。
+ * Javday 影片下載器（範例來源：main 中固定的 url）。
  *
  * 流程：
  *  1. 抓取電影網頁 HTML
@@ -41,33 +39,11 @@ public final class JavdayDownloader {
 
     private static final Logger LOG = createFileLogger();
 
-    static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
     private static final Pattern HLS_URL_PATTERN = Pattern.compile("https?://[^\\s'\"<>]+\\.m3u8");
 
-    /** 依網址動態產生瀏覽器風格的請求 headers（Referer / Origin 以目標網址為準）。 */
+    /** 依網址動態產生瀏覽器風格的請求 headers（Referer / Origin / Accept / Sec-Fetch-* headers）。 */
     static Map<String, String> browserHeaders(String refererUrl) {
-        String referer = refererUrl == null || refererUrl.isBlank()
-                ? "https://javday.app/videos/MIDA881/" : refererUrl;
-        String origin = "https://javday.app";
-        try {
-            URI u = URI.create(referer);
-            String host = u.getHost();
-            if (host != null) {
-                String scheme = (u.getScheme() == null || u.getScheme().isBlank()) ? "https" : u.getScheme();
-                origin = scheme + "://" + host;
-            }
-        } catch (Exception ignored) {
-            // 解析失敗時使用預設 origin
-        }
-        return Map.of(
-                "Referer", referer,
-                "Origin", origin,
-                "Accept", "*/*",
-                "Sec-Fetch-Dest", "video",
-                "Sec-Fetch-Mode", "no-cors",
-                "Sec-Fetch-Site", "cross-site");
+        return HlsClient.browserHeaders(refererUrl);
     }
 
     /** 使用 UTF-8 寫入的 Log Handler。 */
@@ -124,7 +100,7 @@ public final class JavdayDownloader {
         try {
             Path logDir = Path.of("log").toAbsolutePath().normalize();
             Files.createDirectories(logDir);
-            Path logPath = logDir.resolve("javday-" + java.time.LocalDate.now() + ".log");
+            Path logPath = logDir.resolve("Javday-" + java.time.LocalDate.now() + ".log");
             Utf8FileHandler handler = new Utf8FileHandler(logPath);
             handler.setFormatter(new SimpleFormatter());
             Logger logger = Logger.getLogger(JavdayDownloader.class.getName());
@@ -138,10 +114,10 @@ public final class JavdayDownloader {
     }
 
     public static void main(String[] args) {
-        // Javday 範例下載：https://javday.app/videos/MIDA881/
-        String url = "https://javday.app/videos/MUKD587/";
+        // Javday 範例下載：https://javday.app/videos/PRED913/
+        String url = "https://javday.app/videos/START690/";
         String quality = null;
-        String output = "MUKD-587 ラブラブ青春カップルの、彼氏に言えない秘密の日。 大好きな彼氏に誕生日プレゼントを買う為に私は知らないオジサンに春を売った。 小野寺舞.mp4";
+        String output = "START-690 ボクを癒すために張り切って攻めてくれるも… チ○ポ入れちゃったら視点もウツロになりながら感じまくり 癒しながら有能感をあげてくれる 実は自分の方がHしたくてたまらなかったボクのことが大好きな彼女-宮島めい.mp4";
         String manualSource = null;
         try {
             run(url, quality, output, manualSource);
@@ -160,21 +136,15 @@ public final class JavdayDownloader {
             LOG.info("手動指定來源: " + manualSource);
         }
 
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .version(HttpClient.Version.HTTP_1_1)
-                .build();
-
-        Path result = downloadWithFallback(client, url, quality, manualSource, output);
+        Path result = downloadWithFallback(new HlsClient(), url, quality, manualSource, output);
         LOG.info("下載完成: " + result);
     }
 
     /**
      * 依來源候選列表下載影片；未指定手動來源時，依畫質由高到低嘗試並在失敗時自動 fallback 到下一個來源。
      */
-    private static Path downloadWithFallback(HttpClient client, String url, String quality, String manualSource, String output) throws Exception {
-        String html = new HlsClient(client).fetchText(url);
+    private static Path downloadWithFallback(HlsClient client, String url, String quality, String manualSource, String output) throws Exception {
+        String html = client.fetchText(url);
         List<HlsParser.VideoSource> sources = HlsParser.parseVideourls(html);
         if (sources.isEmpty()) {
             // Javday 與 Movieffm 的 HTML 結構不同：這裡改從頁面中擷取 HLS m3u8 網址
@@ -227,9 +197,9 @@ public final class JavdayDownloader {
     }
 
     /** 依指定來源下載影片：抓取 HLS、下載並解密分段、用 ffmpeg 合併。 */
-    private static Path downloadFromSource(HttpClient client, HlsParser.VideoSource chosen, String quality, String output, String pageUrl) throws Exception {
+    private static Path downloadFromSource(HlsClient client, HlsParser.VideoSource chosen, String quality, String output, String pageUrl) throws Exception {
         LOG.info("選擇 HLS 片源: " + chosen.url());
-        String mediaContent = new HlsClient(client).fetchText(chosen.url(), browserHeaders(pageUrl));
+        String mediaContent = client.fetchText(chosen.url(), browserHeaders(pageUrl));
         URI baseUri = URI.create(chosen.url());
         List<HlsParser.StreamInfo> mediaStreams = HlsParser.parseMaster(mediaContent, baseUri);
         String mediaUrl = chosen.url();
@@ -239,7 +209,7 @@ public final class JavdayDownloader {
             mediaUrl = stream.uri().toString();
             LOG.info("選擇實際 HLS 片源: " + mediaUrl);
         }
-        mediaContent = new HlsClient(client).fetchText(mediaUrl, browserHeaders(pageUrl));
+        mediaContent = client.fetchText(mediaUrl, browserHeaders(pageUrl));
         URI mediaBaseUri = URI.create(mediaUrl);
         HlsParser.MediaPlaylist media = HlsParser.parseMedia(mediaContent, mediaBaseUri);
 
@@ -252,7 +222,7 @@ public final class JavdayDownloader {
             for (int i = 0; i < media.segmentUris().size(); i++) {
                 String segUriStr = media.segmentUris().get(i);
                 URI segUri = mediaBaseUri.resolve(segUriStr);
-                byte[] data = new HlsClient(client).fetchBytes(segUri.toString(), browserHeaders(pageUrl));
+                byte[] data = client.fetchBytes(segUri.toString(), browserHeaders(pageUrl));
                 byte[] payload = data;
                 if (media.keyMethod() != null) {
                     byte[] key = fetchKey(client, mediaBaseUri, media.keyMethod(), media.keyUri(), pageUrl);
@@ -314,7 +284,7 @@ public final class JavdayDownloader {
         return s.qname() != null && s.qname().contains("推薦");
     }
 
-    private static byte[] fetchKey(HttpClient client, URI baseUri, String method, String keyUriStr, String refererUrl) {
+    private static byte[] fetchKey(HlsClient client, URI baseUri, String method, String keyUriStr, String refererUrl) {
         if (!"AES-128".equalsIgnoreCase(method == null ? "" : method.trim())) {
             throw new IllegalStateException("不支援的加密方式: " + method);
         }
@@ -335,7 +305,7 @@ public final class JavdayDownloader {
         }
         URI keyUri = URI.create(uriAttr);
         String resolved = keyUri.isAbsolute() ? keyUri.toString() : baseUri.resolve(keyUri).toString();
-        return new HlsClient(client).fetchBytes(resolved, browserHeaders(refererUrl));
+        return client.fetchBytes(resolved, browserHeaders(refererUrl));
     }
 
     private static byte[] parseIv(String ivAttr) {

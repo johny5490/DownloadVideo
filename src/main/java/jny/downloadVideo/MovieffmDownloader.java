@@ -4,13 +4,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.Writer;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -36,17 +34,14 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * 使用方式：
  *  main 內固定 url / quality / output / manualSource 後直接執行
- *   String url = "https://www.mvffm.net/movies/way-of-the-warrior-kid/";
+ *   String url = "<movie page url>";
  *   String quality = null;
- *   String output = "way-of-the-warrior-kid.mp4";
+ *   String output = "<output file>";
  *   String manualSource = null;
  */
 public final class MovieffmDownloader {
 
     static final Logger LOG = createFileLogger();
-
-    static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
     /** 使用 UTF-8 寫入的 Log Handler。 */
     private static final class Utf8FileHandler extends Handler {
@@ -102,25 +97,27 @@ public final class MovieffmDownloader {
         try {
             Path logDir = Path.of("log").toAbsolutePath().normalize();
             Files.createDirectories(logDir);
-            Path logPath = logDir.resolve("mvffm-" + java.time.LocalDate.now() + ".log");
+            Path logPath = logDir.resolve("Mvffm-" + java.time.LocalDate.now() + ".log");
             Utf8FileHandler handler = new Utf8FileHandler(logPath);
             handler.setFormatter(new SimpleFormatter());
-            Logger logger = Logger.getLogger("jny.downloadVideo");
+            Logger logger = Logger.getLogger(MovieffmDownloader.class.getName());
             logger.setUseParentHandlers(false);
             logger.addHandler(handler);
             logger.setLevel(Level.INFO);
             return logger;
         } catch (Exception e) {
-            return Logger.getLogger("jny.downloadVideo");
+            return Logger.getLogger(MovieffmDownloader.class.getName());
         }
     }
 
     public static void main(String[] args) {
         // TODO: 之後可以改成根據 args 傳入，這裡先寫死範例參數
-        String url = "https://www.mvffm.net/movies/the-man-with-the-bag/";
+        String url = "https://www.mvffm.net/movies/bad-day/";
         String quality = null;
-        String output = "搶救聖誕劫.mp4";
-        String manualSource = null;
+        String output = "超級倒楣日.mp4";
+        // 2026/12 更新：不再固定手動來源，改由自動 fallback（畫質由高到低）嘗試所有來源，
+        // 自動跳過分段主機無法連線的來源（如 c.baisiweiting.com:18443）。
+        String manualSource = "2";
         try {
             run(url, quality, output, manualSource);
         } catch (Throwable t) {
@@ -138,20 +135,15 @@ public final class MovieffmDownloader {
             LOG.info("手動指定來源: " + manualSource);
         }
 
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
-
-        Path result = downloadWithFallback(client, url, quality, manualSource, output);
+        Path result = downloadWithFallback(new HlsClient(), url, quality, manualSource, output);
         LOG.info("下載完成: " + result);
     }
 
     /**
      * 依來源候選列表下載影片；未指定手動來源時，依畫質由高到低嘗試並在失敗時自動 fallback 到下一個來源。
      */
-    private static Path downloadWithFallback(HttpClient client, String url, String quality, String manualSource, String output) throws Exception {
-        String html = new HlsClient(client).fetchText(url);
+    private static Path downloadWithFallback(HlsClient client, String url, String quality, String manualSource, String output) throws Exception {
+        String html = client.fetchText(url);
         List<HlsParser.VideoSource> sources = HlsParser.parseVideourls(html);
         if (sources.isEmpty()) {
             throw new IllegalStateException("找不到影片來源（videourls 解析失敗）");
@@ -200,15 +192,15 @@ public final class MovieffmDownloader {
     }
 
     /** 依指定來源下載影片：抓取 HLS、下載並解密分段、用 ffmpeg 合併。 */
-    private static Path downloadFromSource(HttpClient client, String url, HlsParser.VideoSource chosen, String quality, String output) throws Exception {
+    private static Path downloadFromSource(HlsClient client, String url, HlsParser.VideoSource chosen, String quality, String output) throws Exception {
         LOG.info("選擇 HLS 片源: " + chosen.url());
         return downloadHls(client, chosen.url(), quality, output, url);
     }
 
     /** 下載指定 HLS 網址的影片；Master Playlist 依畫質選擇（quality 未指定時選最高畫質）。 */
-    static Path downloadHls(HttpClient client, String hlsUrl, String quality, String output, String refererUrl) throws Exception {
+    static Path downloadHls(HlsClient client, String hlsUrl, String quality, String output, String refererUrl) throws Exception {
         LOG.info("選擇 HLS 片源: " + hlsUrl);
-        String mediaContent = new HlsClient(client).fetchText(hlsUrl, JavdayDownloader.browserHeaders(refererUrl));
+        String mediaContent = client.fetchText(hlsUrl, HlsClient.browserHeaders(refererUrl));
         URI baseUri = URI.create(hlsUrl);
         List<HlsParser.StreamInfo> mediaStreams = HlsParser.parseMaster(mediaContent, baseUri);
         String mediaUrl = hlsUrl;
@@ -218,7 +210,7 @@ public final class MovieffmDownloader {
             mediaUrl = stream.uri().toString();
             LOG.info("選擇實際 HLS 片源: " + mediaUrl);
         }
-        mediaContent = new HlsClient(client).fetchText(mediaUrl, JavdayDownloader.browserHeaders(refererUrl));
+        mediaContent = client.fetchText(mediaUrl, HlsClient.browserHeaders(refererUrl));
         URI mediaBaseUri = URI.create(mediaUrl);
         HlsParser.MediaPlaylist media = HlsParser.parseMedia(mediaContent, mediaBaseUri);
 
@@ -231,7 +223,7 @@ public final class MovieffmDownloader {
             for (int i = 0; i < media.segmentUris().size(); i++) {
                 String segUriStr = media.segmentUris().get(i);
                 URI segUri = mediaBaseUri.resolve(segUriStr);
-                byte[] data = new HlsClient(client).fetchBytes(segUri.toString(), JavdayDownloader.browserHeaders(refererUrl));
+                byte[] data = client.fetchBytes(segUri.toString(), HlsClient.browserHeaders(refererUrl));
                 byte[] payload = data;
                 if (media.keyMethod() != null) {
                     byte[] key = fetchKey(client, mediaBaseUri, media.keyMethod(), media.keyUri(), refererUrl);
@@ -281,7 +273,7 @@ public final class MovieffmDownloader {
         return s.qname() != null && s.qname().contains("推薦");
     }
 
-    private static byte[] fetchKey(HttpClient client, URI baseUri, String method, String keyUriStr, String refererUrl) {
+    private static byte[] fetchKey(HlsClient client, URI baseUri, String method, String keyUriStr, String refererUrl) {
         if (!"AES-128".equalsIgnoreCase(method == null ? "" : method.trim())) {
             throw new IllegalStateException("不支援的加密方式: " + method);
         }
@@ -302,7 +294,7 @@ public final class MovieffmDownloader {
         }
         URI keyUri = URI.create(uriAttr);
         String resolved = keyUri.isAbsolute() ? keyUri.toString() : baseUri.resolve(keyUri).toString();
-        return new HlsClient(client).fetchBytes(resolved, JavdayDownloader.browserHeaders(refererUrl));
+        return client.fetchBytes(resolved, HlsClient.browserHeaders(refererUrl));
     }
 
     private static byte[] parseIv(String ivAttr) {

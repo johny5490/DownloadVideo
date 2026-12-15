@@ -13,6 +13,13 @@ repositories {
 dependencies {
     // 本專案使用 JDK 內建的 java.net.http.HttpClient 與 javax.crypto 進行 HLS 串流下載與 AES-128 解密，
     // 因此不需要額外相依套件。
+
+    // Missav 的 Cloudflare bypass 使用 headless browser（Selenium + Firefox）
+    implementation 'org.seleniumhq.selenium:selenium-firefox-driver:4.35.0'
+    implementation 'org.seleniumhq.selenium:selenium-api:4.35.0'
+    implementation 'org.seleniumhq.selenium:selenium-remote-driver:4.35.0'
+    implementation 'org.seleniumhq.selenium:selenium-support:4.35.0'
+    implementation 'org.seleniumhq.selenium:selenium-manager:4.35.0'
 }
 
 java {

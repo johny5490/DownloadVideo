@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  *  4. 依畫質由高到低排序，回傳可下載的片源列表
  *
  * 使用方式：
- *   List<VideoSource> sources = MovieffmGetSource.getSource("https://www.mvffm.net/movies/the-man-with-the-bag/");
+ *   List<VideoSource> sources = MovieffmGetSource.getSource("<movie page url>");
  */
 public final class MovieffmGetSource {
 
@@ -28,10 +28,10 @@ public final class MovieffmGetSource {
     }
 
     /**
-     * 依網址抓取該電影頁面，回傳所有可用的影片來源列表（依畫質由高到低排序）。
+     * 依網址抓取該電影頁面，回傳所有可用的影片來源列表（依畫質由高到低排序；僅包含 Java client 可達的來源）。
      *
-     * @param url 例如 https://www.mvffm.net/movies/the-man-with-the-bag/
-     * @return 可下載的影片來源列表
+     * @param url 電影網頁的 url
+     * @return 可下載的影片來源列表（僅包含 Java client 可達的來源）
      */
     public static List<HlsParser.VideoSource> getSource(String url) {
         if (url == null || url.isBlank()) {
@@ -56,7 +56,20 @@ public final class MovieffmGetSource {
         if (result.isEmpty()) {
             throw new IllegalStateException("找不到影片來源（HLS m3u8 解析失敗）: " + url);
         }
-        return HlsParser.sortedByQuality(result);
+        // 只保留 Java client 可達（fetch 成功）的來源
+        List<HlsParser.VideoSource> reachable = new ArrayList<>();
+        for (HlsParser.VideoSource s : result) {
+            try {
+                new HlsClient().fetchText(s.url());
+                reachable.add(s);
+            } catch (Exception ignored) {
+                // 此來源對 Java client 不可達，略過
+            }
+        }
+        if (reachable.isEmpty()) {
+            throw new IllegalStateException("沒有可用影片來源（Java client 可達）: " + url);
+        }
+        return HlsParser.sortedByQuality(reachable);
     }
 
     /** 從頁面 HTML 中擷取第一個 HLS m3u8 網址（videourls 解析失敗時使用）。 */
@@ -72,11 +85,11 @@ public final class MovieffmGetSource {
     }
 
     public static void main(String[] args) {
-        String url = "https://www.mvffm.net/movies/the-man-with-the-bag/";
+        String url = "https://www.mvffm.net/movies/bad-day/";
         try {
             List<HlsParser.VideoSource> sources = getSource(url);
             for (HlsParser.VideoSource s : sources) {
-                System.out.println("來源: url=" + s.url() + ", source=" + s.source() + ", ep=" + s.ep() + ", type=" + s.type() + ", qname=" + s.qname() + ", tuijian=" + s.tuijian());
+                System.out.println("tuijian=" + s.tuijian() + ", source=" + s.source() + ", url=" + s.url() +  ", ep=" + s.ep() + ", type=" + s.type() + ", qname=" + s.qname());
             }
         } catch (Throwable t) {
             System.err.println("取得來源失敗: " + t.getMessage());

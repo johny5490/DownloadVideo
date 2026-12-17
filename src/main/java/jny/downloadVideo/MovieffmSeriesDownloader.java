@@ -149,10 +149,31 @@ public final class MovieffmSeriesDownloader {
         // 1. 抓取網頁 HTML
         String html = fetchText(url);
 
-        // 2. 解析各集（name + url）
-        List<String[]> eps = parseSeriesSources(html);
+        // 2. 解析片源群組（videourls 的每個子陣列 = 一組片源）與片源代碼（tables 的「片源 N」）
+        List<List<String[]>> groups = parseSeriesGroups(html);
+        List<Integer> codes = parseSourceCodes(html);
+        List<String[]> eps = new ArrayList<>();
+        for (List<String[]> g : groups) {
+            eps.addAll(g);
+        }
         if (eps.isEmpty()) {
             throw new IllegalStateException("找不到影片來源（videourls 解析失敗）");
+        }
+        LOG.info("片源代碼（tables 順序）: " + codes);
+        StringBuilder gsb = new StringBuilder();
+        for (int i = 0; i < groups.size(); i++) {
+            List<String[]> g = groups.get(i);
+            if (gsb.length() > 0) {
+                gsb.append(" | ");
+            }
+            gsb.append("#").append(i).append(" 共").append(g.size()).append("集");
+            if (!g.isEmpty()) {
+                gsb.append("(").append(g.get(0)[0]).append("~").append(g.get(g.size() - 1)[0]).append(")");
+            }
+        }
+        LOG.info("videourls 片源群組: " + groups.size() + " 組 → " + gsb);
+        if (!codes.isEmpty() && codes.size() != groups.size()) {
+            LOG.warning("tables 片源數(" + codes.size() + ") 與 videourls 組數(" + groups.size() + ") 不一致，片源代碼對應可能不正確");
         }
 
         // 3. 選擇目標集的 HLS URL
@@ -161,37 +182,55 @@ public final class MovieffmSeriesDownloader {
             String ms = manualSource.trim();
             if (ms.contains("://")) {
                 chosenUrl = ms;
-            } else {
-                // 非 URL：視為集數名稱（如 "01"）；數字（如 "1" / "14"）則視為片源代碼，
-                // 對應「片源代碼:N」清單的第 N 個來源群組（逐個嘗試，取第一個可取得 m3u8 的來源）
-                List<String[]> targets = new ArrayList<>();
-                if (ms.matches("\\d+")) {
-                    int n = Integer.parseInt(ms);
-                    int g = 0;
-                    for (int i = 0; i < eps.size(); i++) {
-                        String[] e = eps.get(i);
-                        // 每組來源的 name 會重啟（如 "01" / "1"），以此界定群組邊界
-                        if (i == 0 || e[0].equals("01") || e[0].equals("1")) g++;
-                        if (g == n) {
-                            targets.add(e);
-                        }
+            } else if (ms.matches("\\d+")) {
+                // 數字：視為片源代碼（MovieffmSeriesGetSource 輸出的「片源代碼:N」），
+                // 依 tables 中的位置對應到 videourls 的同一位置群組，再於群組內依 episode 選集
+                int n = Integer.parseInt(ms);
+                int groupIdx;
+                if (!codes.isEmpty()) {
+                    groupIdx = codes.indexOf(n);
+                    if (groupIdx < 0) {
+                        throw new IllegalStateException("頁面上沒有片源代碼 " + n + "（可用: " + codes + "）");
                     }
                 } else {
-                    for (String[] e : eps) {
-                        if (e[0].equals(ms)) {
-                            targets.add(e);
-                        }
+                    // 頁面沒有 tables 資訊時，退回以第 N 組（從 1 起算）對應
+                    groupIdx = n - 1;
+                    LOG.warning("頁面找不到 tables 片源清單，改以第 " + n + " 組 videourls 對應");
+                }
+                if (groupIdx < 0 || groupIdx >= groups.size()) {
+                    throw new IllegalStateException("片源代碼 " + n + " 對應群組索引 " + groupIdx
+                            + " 超出 videourls 組數 " + groups.size());
+                }
+                List<String[]> group = groups.get(groupIdx);
+                List<String[]> targets = new ArrayList<>();
+                for (String[] e : group) {
+                    if (episode == null || episode.isBlank() || episodeMatches(e[0], episode)) {
+                        targets.add(e);
                     }
                 }
-                for (String[] e : targets) {
-                    String probe = tryFetchText(e[1]);
-                    if (probe != null) {
-                        chosenUrl = e[1];
-                        break;
-                    }
+                if (targets.isEmpty()) {
+                    throw new IllegalStateException("片源 " + n + " 沒有第 " + episode + " 集（此片源可用: "
+                            + joinNames(group) + "）");
                 }
+                chosenUrl = firstReachable(targets);
                 if (chosenUrl == null) {
-                    throw new IllegalStateException("找不到手動指定來源: " + ms);
+                    throw new IllegalStateException("片源 " + n + " 的第 " + episode + " 集網址皆無法取得 m3u8（CDN 可能失效），"
+                            + "請改用其他片源代碼");
+                }
+            } else {
+                // 非 URL、非數字：視為集數名稱（如 "01"）
+                List<String[]> targets = new ArrayList<>();
+                for (String[] e : eps) {
+                    if (e[0].equals(ms)) {
+                        targets.add(e);
+                    }
+                }
+                if (targets.isEmpty()) {
+                    throw new IllegalStateException("找不到名稱為 " + ms + " 的來源");
+                }
+                chosenUrl = firstReachable(targets);
+                if (chosenUrl == null) {
+                    throw new IllegalStateException("名稱為 " + ms + " 的來源皆無法取得 m3u8");
                 }
             }
         } else {
@@ -240,72 +279,215 @@ public final class MovieffmSeriesDownloader {
 
     // ==================== 解析影集來源 ====================
 
+    /** 集數比對：完全相同，或兩者皆為數字且數值相同（"1" 與 "01" 視為同一集）。 */
+    private static boolean episodeMatches(String name, String episode) {
+        String a = name.trim();
+        String b = episode.trim();
+        if (a.equals(b)) {
+            return true;
+        }
+        if (a.matches("\\d+") && b.matches("\\d+")) {
+            return Integer.parseInt(a) == Integer.parseInt(b);
+        }
+        return false;
+    }
+
+    private static String joinNames(List<String[]> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] e : list) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(e[0]);
+        }
+        return sb.toString();
+    }
+
+    /** 依序嘗試，回傳第一個能取得 m3u8 的網址；都失敗回傳 null。 */
+    private static String firstReachable(List<String[]> targets) {
+        for (String[] e : targets) {
+            if (tryFetchText(e[1]) != null) {
+                return e[1];
+            }
+            LOG.info("來源無法取得 m3u8，略過: " + e[0] + " " + e[1]);
+        }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern EP_ENTRY = java.util.regex.Pattern.compile(
+            "\\{\\s*\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"url\"\\s*:\\s*\"([^\"]+)\"\\s*\\}");
+
     /**
-     * 從連續劇網頁的 videourls 陣列解析各集（name + url）。
-     * 頁面內 videourls 為 [[{...name,url},...], ...]；這裡只取每筆 {"name":"..","url":".."} 的 name 與 url。
+     * 將 videourls 依原本的巢狀結構切成片源群組：[[{name,url},...], [{name,url},...], ...]。
+     * 每個第二層子陣列即一組片源；若頁面為單層陣列，則整個視為一組。
      */
-    private static List<String[]> parseSeriesSources(String html) {
-        List<String[]> out = new ArrayList<>();
-        int idx = html.indexOf("videourls:[");
-        if (idx < 0) {
-            return out;
+    private static List<List<String[]>> parseSeriesGroups(String html) {
+        List<List<String[]>> groups = new ArrayList<>();
+        String arr = extractArray(html, "videourls:[");
+        if (arr == null) {
+            return groups;
         }
-        int start = html.indexOf('[', idx);
-        if (start < 0) {
-            return out;
-        }
-        // 找出匹配的 ]（深度遞減至 0）
         int depth = 0;
-        int i = start;
+        int groupStart = -1;
         boolean inStr = false;
         char strCh = 0;
-        while (i < html.length()) {
-            char c = html.charAt(i);
+        for (int i = 0; i < arr.length(); i++) {
+            char c = arr.charAt(i);
             if (inStr) {
                 if (c == '\\') {
-                    i += 2;
-                    continue;
-                }
-                if (c == strCh) {
+                    i++;
+                } else if (c == strCh) {
                     inStr = false;
                 }
-            } else {
-                if (c == '"' || c == '\'') {
-                    inStr = true;
-                    strCh = c;
-                } else if (c == '[') {
-                    depth++;
-                } else if (c == ']') {
-                    depth--;
-                    if (depth == 0) {
-                        break;
-                    }
-                }
+                continue;
             }
-            i++;
+            if (c == '"' || c == '\'') {
+                inStr = true;
+                strCh = c;
+            } else if (c == '[') {
+                depth++;
+                if (depth == 2) {
+                    groupStart = i;
+                }
+            } else if (c == ']') {
+                if (depth == 2 && groupStart >= 0) {
+                    groups.add(parseEntries(arr.substring(groupStart, i + 1)));
+                    groupStart = -1;
+                }
+                depth--;
+            }
         }
-        String arr = html.substring(start, i + 1);
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{\\s*\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"url\"\\s*:\\s*\"([^\"]+)\"\\s*\\}").matcher(arr);
+        if (groups.isEmpty()) {
+            List<String[]> single = parseEntries(arr);
+            if (!single.isEmpty()) {
+                groups.add(single);
+            }
+        }
+        return groups;
+    }
+
+    private static List<String[]> parseEntries(String s) {
+        List<String[]> out = new ArrayList<>();
+        java.util.regex.Matcher m = EP_ENTRY.matcher(s);
         while (m.find()) {
             String name = m.group(1);
-            String urlB64 = m.group(2);
-            String url = decodeBase64Url(urlB64);
+            String url = decodeBase64Url(m.group(2));
             if (url != null) {
                 out.add(new String[]{name, url});
+            } else {
+                LOG.warning("無法解碼來源網址，略過: " + name);
             }
         }
         return out;
     }
 
+    /**
+     * 從 tables（cl 為 ctuijian）依序取出「片源 N」的 N，
+     * 與 MovieffmSeriesGetSource 輸出的「片源代碼:N」相同。
+     */
+    private static List<Integer> parseSourceCodes(String html) {
+        List<Integer> codes = new ArrayList<>();
+        String arr = extractArray(html, "tables:[");
+        if (arr == null) {
+            return codes;
+        }
+        String s = unescapeJsonLike(arr);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\{\"ht\":\"([^\"]*)\"\\s*,\\s*\"cl\":\"ctuijian\"\\}").matcher(s);
+        while (m.find()) {
+            java.util.regex.Matcher nm = java.util.regex.Pattern.compile("片源\\s*(\\d+)").matcher(m.group(1));
+            if (nm.find()) {
+                codes.add(Integer.parseInt(nm.group(1)));
+            } else {
+                java.util.regex.Matcher dm = java.util.regex.Pattern.compile("(\\d+)").matcher(m.group(1));
+                codes.add(dm.find() ? Integer.parseInt(dm.group(1)) : -1);
+            }
+        }
+        return codes;
+    }
+
+    /** 將 \\uXXXX 與 \\/ 轉義還原。 */
+    private static String unescapeJsonLike(String s) {
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 5 < s.length() && s.charAt(i + 1) == 'u') {
+                try {
+                    sb.append((char) Integer.parseInt(s.substring(i + 2, i + 6), 16));
+                    i += 6;
+                    continue;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (c == '\\' && i + 1 < s.length() && s.charAt(i + 1) == '/') {
+                sb.append('/');
+                i += 2;
+                continue;
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    /** 找出 html 中 marker 之後對應的 [ ... ] 陣列字串。 */
+    private static String extractArray(String html, String marker) {
+        int idx = html.indexOf(marker);
+        if (idx < 0) {
+            return null;
+        }
+        int start = html.indexOf('[', idx);
+        if (start < 0) {
+            return null;
+        }
+        int depth = 0;
+        boolean inStr = false;
+        char strCh = 0;
+        for (int i = start; i < html.length(); i++) {
+            char c = html.charAt(i);
+            if (inStr) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == strCh) {
+                    inStr = false;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                inStr = true;
+                strCh = c;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+                if (depth == 0) {
+                    return html.substring(start, i + 1);
+                }
+            }
+        }
+        return html.substring(start);
+    }
+
+    /**
+     * 解碼來源網址：先 Base64 解碼，再做 URL decode（與 MovieffmSeriesGetSource 相同）。
+     * 注意不可先 URL decode，否則 Base64 中的 '+' 會被轉成空白而導致解碼失敗。
+     * 若 Base64 字串本身是百分號編碼（含 %2B 等），則先還原百分號再解碼。
+     */
     private static String decodeBase64Url(String b64) {
         if (b64 == null || b64.isEmpty()) {
             return null;
         }
+        String s = b64.trim();
+        if (s.contains("%")) {
+            s = s.replace("%2B", "+").replace("%2b", "+")
+                    .replace("%2F", "/").replace("%2f", "/")
+                    .replace("%3D", "=").replace("%3d", "=");
+        }
         try {
-            String s = java.net.URLDecoder.decode(b64, java.nio.charset.StandardCharsets.UTF_8);
             byte[] decoded = java.util.Base64.getDecoder().decode(s);
-            String url = new String(decoded, java.nio.charset.StandardCharsets.UTF_8);
-            return java.net.URLDecoder.decode(url, java.nio.charset.StandardCharsets.UTF_8);
+            String url = new String(decoded, StandardCharsets.UTF_8);
+            return java.net.URLDecoder.decode(url, StandardCharsets.UTF_8);
         } catch (Exception e) {
             return null;
         }
@@ -335,11 +517,17 @@ public final class MovieffmSeriesDownloader {
     private static String fetchText(String url) {
         try {
             HttpURLConnection conn = open(url, Duration.ofSeconds(30), null);
-            int status = conn.getResponseCode();
-            if (status != 200) {
-                throw new RuntimeException("HTTP 錯誤 " + status + " 抓取 " + url);
+            try {
+                int status = conn.getResponseCode();
+                if (status != 200) {
+                    throw new RuntimeException("HTTP 錯誤 " + status + " 抓取 " + url);
+                }
+                try (InputStream in = conn.getInputStream()) {
+                    return readText(in);
+                }
+            } finally {
+                conn.disconnect();
             }
-            return readText(conn.getInputStream());
         } catch (Exception e) {
             throw new RuntimeException("無法取得網頁內容: " + url, e);
         }
@@ -360,11 +548,17 @@ public final class MovieffmSeriesDownloader {
         for (int attempt = 1; attempt <= 3; attempt++) {
             try {
                 HttpURLConnection conn = open(url, Duration.ofSeconds(90), null);
-                int status = conn.getResponseCode();
-                if (status != 200) {
-                    throw new RuntimeException("HTTP 錯誤 " + status + " 抓取 " + url);
+                try {
+                    int status = conn.getResponseCode();
+                    if (status != 200) {
+                        throw new RuntimeException("HTTP 錯誤 " + status + " 抓取 " + url);
+                    }
+                    try (InputStream in = conn.getInputStream()) {
+                        return readBytes(in);
+                    }
+                } finally {
+                    conn.disconnect();
                 }
-                return readBytes(conn.getInputStream());
             } catch (Exception e) {
                 lastError = e;
                 if (attempt < 3) {
@@ -423,7 +617,8 @@ public final class MovieffmSeriesDownloader {
     private record StreamInfo(URI uri, long bandwidth, Integer width, Integer height, String codecs) {
     }
 
-    private record MediaPlaylist(List<String> segmentUris, String keyMethod, String keyUri, String keyIv) {
+    private record MediaPlaylist(List<String> segmentUris, String keyMethod, String keyUri, String keyIv,
+                                 long mediaSequence) {
         public MediaPlaylist {
             segmentUris = segmentUris == null ? new ArrayList<>() : new ArrayList<>(segmentUris);
         }
@@ -510,12 +705,18 @@ public final class MovieffmSeriesDownloader {
         String keyUri = null;
         String keyIv = null;
         String pendingExtinf = null;
+        long mediaSequence = 0;
         for (String raw : content.split("\n", -1)) {
             String line = strip(raw);
             if (line == null) {
                 continue;
             }
-            if (line.startsWith("#EXT-X-KEY")) {
+            if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                try {
+                    mediaSequence = Long.parseLong(line.substring("#EXT-X-MEDIA-SEQUENCE:".length()).trim());
+                } catch (NumberFormatException ignored) {
+                }
+            } else if (line.startsWith("#EXT-X-KEY")) {
                 Map<String, String> attrs = parseAttrs(line.substring("#EXT-X-KEY:".length()));
                 keyMethod = attrs.get("METHOD");
                 keyUri = attrs.get("URI");
@@ -527,7 +728,7 @@ public final class MovieffmSeriesDownloader {
                 pendingExtinf = null;
             }
         }
-        return new MediaPlaylist(uris, keyMethod, keyUri, keyIv);
+        return new MediaPlaylist(uris, keyMethod, keyUri, keyIv, mediaSequence);
     }
 
     private static Map<String, String> parseAttrs(String s) {
@@ -607,17 +808,16 @@ public final class MovieffmSeriesDownloader {
         return out;
     }
 
-    private static byte[] ivForSegment(byte[] baseIv, long segmentIndex) {
-        java.math.BigInteger ivVal = new java.math.BigInteger(1, baseIv);
-        java.math.BigInteger segIv = ivVal.add(java.math.BigInteger.valueOf(segmentIndex)
-                .multiply(java.math.BigInteger.valueOf(16)));
-        byte[] tmp = segIv.toByteArray();
-        byte[] fixed = new byte[16];
-        int copy = Math.min(tmp.length, 16);
-        for (int k = 0; k < copy; k++) {
-            fixed[16 - copy + k] = tmp[k];
+    /**
+     * HLS 規範：#EXT-X-KEY 未指定 IV 時，IV 為該分段的 media sequence number（16 bytes big-endian）。
+     * 有指定 IV 時，所有分段共用同一個 IV（由呼叫端處理）。
+     */
+    private static byte[] ivFromSequence(long sequence) {
+        byte[] iv = new byte[16];
+        for (int k = 0; k < 8; k++) {
+            iv[15 - k] = (byte) (sequence >>> (8 * k));
         }
-        return fixed;
+        return iv;
     }
 
     private static byte[] decryptAes128(byte[] data, byte[] key, byte[] iv) throws Exception {
@@ -632,7 +832,6 @@ public final class MovieffmSeriesDownloader {
     // ==================== 下載流程 ====================
 
     private static void downloadHls(String hlsUrl, String output) throws Exception {
-        LOG.info("選擇 HLS 片源: " + hlsUrl);
         String mediaContent = fetchText(hlsUrl);
         URI baseUri = URI.create(hlsUrl);
         List<StreamInfo> mediaStreams = parseMaster(mediaContent, baseUri);
@@ -651,15 +850,20 @@ public final class MovieffmSeriesDownloader {
         Path tempDir = Files.createTempDirectory(tempRoot, "mvffmseries-download-");
         List<Path> segments = new ArrayList<>();
         try {
-            byte[] iv = parseIv(media.keyIv());
-            for (int i = 0; i < media.segmentUris().size(); i++) {
+            boolean encrypted = media.keyMethod() != null && !"NONE".equalsIgnoreCase(media.keyMethod().trim());
+            // 金鑰只需抓取一次
+            byte[] key = encrypted ? fetchKey(mediaBaseUri, media.keyMethod(), media.keyUri()) : null;
+            boolean hasExplicitIv = media.keyIv() != null && !media.keyIv().isBlank();
+            byte[] explicitIv = hasExplicitIv ? parseIv(media.keyIv()) : null;
+            int total = media.segmentUris().size();
+            LOG.info("分段數: " + total + (encrypted ? "（AES-128 加密）" : ""));
+            for (int i = 0; i < total; i++) {
                 String segUriStr = media.segmentUris().get(i);
                 URI segUri = mediaBaseUri.resolve(segUriStr);
                 byte[] data = fetchBytes(segUri.toString());
                 byte[] payload = data;
-                if (media.keyMethod() != null) {
-                    byte[] key = fetchKey(mediaBaseUri, media.keyMethod(), media.keyUri());
-                    byte[] ivForSeg = ivForSegment(iv, i);
+                if (encrypted) {
+                    byte[] ivForSeg = hasExplicitIv ? explicitIv : ivFromSequence(media.mediaSequence() + i);
                     payload = decryptAes128(data, key, ivForSeg);
                 }
                 Path segFile = tempDir.resolve("seg_" + String.format("%06d", i) + ".ts");

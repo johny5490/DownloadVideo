@@ -146,8 +146,9 @@ public final class MovieffmSeriesDownloader {
             LOG.info("指定集數: " + episode);
         }
 
-        // 1. 抓取網頁 HTML
+        // 1. 抓取網頁 HTML（之後的 m3u8 / 分段 / 金鑰請求都以此頁為 Referer，與 MovieffmDownloader 相同）
         String html = fetchText(url);
+        pageReferer = url;
 
         // 2. 解析片源群組（videourls 的每個子陣列 = 一組片源）與片源代碼（tables 的「片源 N」）
         List<List<String[]>> groups = parseSeriesGroups(html);
@@ -514,31 +515,64 @@ public final class MovieffmSeriesDownloader {
         }
     }
 
+    /** 劇集頁網址；設定後，對其他網址的請求都會帶上瀏覽器風格 headers（Referer / Origin / Sec-Fetch-*）。 */
+    private static volatile String pageReferer;
+
     private static String fetchText(String url) {
         try {
-            HttpURLConnection conn = open(url, Duration.ofSeconds(30), null);
-            try {
-                int status = conn.getResponseCode();
-                if (status != 200) {
-                    throw new RuntimeException("HTTP 錯誤 " + status + " 抓取 " + url);
+            String current = url;
+            for (int hop = 0; hop < 5; hop++) {
+                HttpURLConnection conn = open(current, Duration.ofSeconds(30), null);
+                try {
+                    int status = conn.getResponseCode();
+                    if (status >= 300 && status < 400) {
+                        // HttpURLConnection 不會自動跟隨跨協定（https→http）的轉址，這裡手動處理
+                        String loc = conn.getHeaderField("Location");
+                        if (loc == null || loc.isBlank()) {
+                            throw new RuntimeException("HTTP " + status + " 轉址但沒有 Location: " + current);
+                        }
+                        current = URI.create(current).resolve(loc.trim()).toString();
+                        continue;
+                    }
+                    if (status != 200) {
+                        throw new RuntimeException("HTTP 錯誤 " + status + " 抓取 " + current);
+                    }
+                    try (InputStream in = conn.getInputStream()) {
+                        return readText(in);
+                    }
+                } finally {
+                    conn.disconnect();
                 }
-                try (InputStream in = conn.getInputStream()) {
-                    return readText(in);
-                }
-            } finally {
-                conn.disconnect();
             }
+            throw new RuntimeException("轉址次數過多: " + url);
         } catch (Exception e) {
-            throw new RuntimeException("無法取得網頁內容: " + url, e);
+            throw new RuntimeException("無法取得網頁內容: " + url + "（" + rootMessage(e) + "）", e);
         }
     }
 
-    /** 嘗試抓取文字並驗證是否為 m3u8 內容；失敗或非 m3u8 回傳 null。 */
+    private static String rootMessage(Throwable t) {
+        Throwable c = t;
+        while (c.getCause() != null && c.getCause() != c) {
+            c = c.getCause();
+        }
+        return c.getClass().getSimpleName() + ": " + c.getMessage();
+    }
+
+    /** 嘗試抓取文字並驗證是否為 m3u8 內容；失敗或非 m3u8 回傳 null，並將原因寫入 log。 */
     private static String tryFetchText(String url) {
         try {
             String t = fetchText(url);
-            return t != null && t.contains("#EXTM3U") ? t : null;
+            if (t != null && t.contains("#EXTM3U")) {
+                return t;
+            }
+            String head = t == null ? "null" : t.replaceAll("\\s+", " ");
+            if (head.length() > 200) {
+                head = head.substring(0, 200) + "...";
+            }
+            LOG.info("回應不是 m3u8: " + url + " → " + head);
+            return null;
         } catch (Exception e) {
+            LOG.info("抓取失敗: " + url + " → " + rootMessage(e));
             return null;
         }
     }
@@ -584,6 +618,10 @@ public final class MovieffmSeriesDownloader {
         conn.setInstanceFollowRedirects(true);
         conn.setRequestMethod("GET");
         conn.setRequestProperty("User-Agent", USER_AGENT);
+        String ref = pageReferer;
+        if (headers == null && ref != null && !url.equals(ref)) {
+            headers = HlsClient.browserHeaders(ref);
+        }
         if (headers != null) {
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 conn.setRequestProperty(e.getKey(), e.getValue());

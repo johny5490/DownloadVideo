@@ -116,7 +116,7 @@ public final class MovieffmDownloader {
         String quality = null;
         String output = "超級倒楣日.mp4";
         // 2026/12 更新：不再固定手動來源，改由自動 fallback（畫質由高到低）嘗試所有來源，
-        // 自動跳過分段主機無法連線的來源（如 c.baisiweiting.com:18443）。
+        // 自動跳過分段主機無法連線的來源（如某個 CDN 主機）。
         String manualSource = "2";
         try {
             run(url, quality, output, manualSource);

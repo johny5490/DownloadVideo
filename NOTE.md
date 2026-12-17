@@ -3,9 +3,10 @@
 ## 專案目標
 
 - 輸入三個站點的影片網址，自動解析影片 HLS 來源、下載影片、輸出 MP4（合併後移至指定路徑）：
-  - Movieffm：`https://www.mvffm.net/movies/.../`
-  - Missav：`https://missav.ai/...`
-  - Javday：`https://javday.app/videos/.../`
+  - Movieffm：`<movie page url>`
+  - Missav：`<missav page url>`
+  - Javday：`<javday video url>`
+  - Movieffm 連續劇：`<drama page url>`（`MovieffmSeriesDownloader`）
 
 ## 技術棧
 
@@ -27,6 +28,20 @@
 6. 抓 Media Playlist，下載並解密各分段（`fetchBytes` + 重試 3 次）
 7. 若有 `#EXT-X-KEY:METHOD=AES-128,...` → `fetchKey` + `ivForSegment` 解密
 8. `FfmpegMerger.merge(segments, output)` → 產生 `ffconcat version 1.0` + `file '...'` 清單 → `ffmpeg -y -f concat -safe 0 -i list -c copy out.mp4`
+
+### MovieffmSeriesDownloader（連續劇指定集數）
+
+1. `main` 固定 `url` / `manualSource` / `episode` / `output` → `run`（`manualSource` 可填：空白（自動）、完整 m3u8 URL（含 `://`）、來源名稱（如 `"01"`），或片源代碼（如 `"1"` / `"14"`；數字 N 對應「片源代碼:N」清單的第 N 個來源群組））
+2. 抓取連續劇網頁 HTML → 解析 `videourls`（陣列內含多組來源，每組內有各集 `{"name":"..","url":".."}`）
+3. 依 `episode`（如 `"01"`）篩選候選來源，並嘗試每個候選的 URL，取第一個可取得 m3u8 的來源（部分來源群組的 CDN 網址會 404，需跳過）
+4. HLS（Master Playlist → Media Playlist）→ 下載分段 → 解密（如有 `#EXT-X-KEY`）→ ffmpeg merge
+5. 此類別自包含（內聯 HTTP client、HLS 解析、AES-128 解密、ffmpeg 合併），不引用 `MovieffmDownloader` / `HlsClient` / `HlsParser` / `FfmpegMerger`
+
+### MovieffmSeriesGetSource（連續劇指定集數片源）
+
+1. `main` 固定 `url` / `episode` → 抓取連續劇網頁 HTML
+2. 解析 `tables`（`cl` 為 `ctuijian`）的「片源 N <label>」項目，去除 `<font>` / `</font>` 標籤後即為網站顯示的文字，並附加「片源代碼:N」前綴（如 `片源代碼:1  片源 1 推薦20`），逐行輸出（與網站「收起片源」區段顯示一致；`main` 輸出整個清單，不依 `episode` 篩選）
+3. 另有 `getSource(url, episode)`：抓取 HTML → 解析 `videourls`（陣列的陣列，`name` + `url`）→ 篩選 `name` 與 `episode` 一致的條目，僅保留 URL 可達（抓取到含 `#EXTM3U` 的 m3u8）的片源
 
 ### MissavDownloader
 
@@ -55,9 +70,9 @@
 
 4. **AES-128 解密**：必須依分段序號遞增 IV（`IV_base + segmentIndex * 16`），不能所有分段都用同一個 IV。
 
-5. **ffmpeg 內部下載曾失敗**：`ffmpeg -i <m3u8>` 內部連 `c.baisiweiting.com:18443` 會失敗（tcp error -138）。解法：改由 Java `HlsClient` 下載分段後，用本地 concat 合併。已驗證 Java 端下載成功。
+5. **ffmpeg 內部下載曾失敗**：`ffmpeg -i <m3u8>` 內部連 某個 CDN 主機 會失敗（tcp error -138）。解法：改由 Java `HlsClient` 下載分段後，用本地 concat 合併。已驗證 Java 端下載成功。
 
-6. **網路抖動**：`c.baisiweiting.com:18443` 連線有時 timeout（Java `HttpConnectTimeoutException`），已加 `fetchBytes` 重試 3 次。
+6. **網路抖動**：某個 CDN 主機 連線有時 timeout（Java `HttpConnectTimeoutException`），已加 `fetchBytes` 重試 3 次。
 
 7. **ffmpeg 等待逾時**：合併前設 30 分鐘（影片大、下載慢）。
 
@@ -65,17 +80,20 @@
 
 9. **Missav 候選來源排序**：Missav 候選為 Media Playlist（URL 內含解析度，如 `.../1280x720/video.m3u8` 或 `.../720p/video.m3u8`）。`run()` 會先排序（由高到低）再逐一嘗試，未指定畫質時優先嘗試最高畫質（此前曾依瀏覽器回傳順序（640x360 在前）且第一個成功即 return，導致只下載 640x360）；有指定畫質（如 `720P`）時只保留對應解析度高度的來源。
 
-10. **Movieffm 來源不可達（`c.baisiweiting.com:18443`）**：部分來源的分段主機在 Java / 本機環境無法連線（TCP connect 失敗約 22 秒，port 80 上同一路徑 404），因此固定 `manualSource` 會導致下載全部失敗。Movieffm 現以 `manualSource = null` 自動 fallback：依畫質由高到低嘗試來源，自動跳過分段主機不可達的來源（如 `v6.ppqrrs.com` 失敗後改用 `v.fengbao14.com` 成功）。
+10. **Movieffm 來源不可達（某個 CDN 主機）**：部分來源的分段主機在 Java / 本機環境無法連線（TCP connect 失敗約 22 秒，port 80 上同一路徑 404），因此固定 `manualSource` 會導致下載全部失敗。Movieffm 現以 `manualSource = null` 自動 fallback：依畫質由高到低嘗試來源，自動跳過分段主機不可達的來源（如某個不可達的 CDN 失敗後改用另一個可達的 CDN 成功）。
+
+10. **Movieffm 連續劇有多組來源（`videourls` 為陣列的陣列）**：同一集在不同來源群組中重複出現；部分群組的 CDN 網址會 404（如某個 CDN 網址），實際可用的是其他群組的 URL（如某 CDN）。`MovieffmSeriesDownloader` 會依 episode 篩選後嘗試每個候選 URL，取第一個可取得 `#EXTM3U` 的來源，自動跳過失效的。
 
 11. **main 內固定參數（不支援 args）**：各 Downloader 的 `main` 只能寫死 `url` / `quality` / `output` / `manualSource`，之後若要換目標網址，必須直接改這幾個變數。README 與各 class javadoc 中的參數範例使用佔位符（如 `<movie page url>`、`<output file>`），不要寫死具體網址，避免與實際 `main` 不一致而誤導。
 
 ## 驗證紀錄
 
-- 2026-12-15：Movieffm 改用 `manualSource = null`（自動 fallback），跳過分段主站不可達的來源（`v6.ppqrrs.com` 失敗 → 改用 `v.fengbao14.com`）→ `the-man-with-the-bag` 下載 2289/2289 分段、合併 → `搶救聖誕劫.mp4`（≈1.78 GB, h264 1920x800 + AAC，ffmpeg decode OK），temp/ 已清理。
+- 2026-12-15：Movieffm 改用 `manualSource = null`（自動 fallback），跳過分段主站不可達的來源（某個不可達的 CDN 失敗 → 改用另一個可達的 CDN）→ `the-man-with-the-bag` 下載 2289/2289 分段、合併 → `搶救聖誕劫.mp4`（≈1.78 GB, h264 1920x800 + AAC，ffmpeg decode OK），temp/ 已清理。
 - 2026-12-03：Movieffm 完整端到端成功 — 2137 個分段下載、解密、合併 → `way-of-the-warrior-kid.mp4`（849 MB，MP4 有效）。
-- 最終選來源（最高畫質）：`https://hd.kuktxu.com/play/e5yArnve/index.m3u8`
-- 2026-12-14：Missav browser-first + batch 取得分段 → 1798/1798 成功 → merge OK；Javday 1422/1422 成功；Movieffm 9425/9425 成功（來源 `baofeng12.com`）。
+- 最終選來源（最高畫質）：某個 master playlist URL（含解析度資訊）
+- 2026-12-14：Missav browser-first + batch 取得分段 → 1798/1798 成功 → merge OK；Javday 1422/1422 成功；Movieffm 9425/9425 成功（來源某個可達 CDN）。
 - 2026-12-15：Missav 候選來源排序修正（由高到低，quality 如 `720P` 時過濾；URL 內解析度支援 `WxH`（如 `/1280x720/`）與 `Np`（如 `/720p/`）格式）→ 改用最高畫質來源；mida-409（候選 `/360p/`,`/480p/`,`/720p/`）輸出 MP4 為 1280x720。
+- 2026-12-16：新增 `MovieffmSeriesDownloader`（連續劇指定 episode，自包含）— `<drama page url>`、`episode = "01"` → 自動跳過 `videourls` 第一組來源的失效 CDN URL（404），改用可用來源（某 master playlist → media playlist）→ `01.mp4`（≈287 MB, ffmpeg merge OK），temp/ 已清理。
 
 ## 已知狀況
 

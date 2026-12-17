@@ -132,9 +132,9 @@ public final class MissavDownloader {
 
     public static void main(String[] args) {
         // TODO: 之後可以改成根據 args 傳入，這裡先寫死範例參數
-        String url = "https://missav.ai/dm55/adn-549-chinese-subtitle";
+        String url = "https://missav.ai/piyo-244";
         String quality = null; // 不指定 → 自動選最好的畫質
-        String output = "ADN-549 女兒時隔許久回到娘家，她是我喜歡的女人，所以我舔遍了她的全身，強暴了她-白都四季.mp4";
+        String output = "PIYO-244 《讓你懷孕的書店2》一群戴著眼鏡、看起來很靦腆的女孩在一家破舊的書店裡瀏覽書籍，她們敏感的身體突然不受控制地開始反复抽搐.mp4";
         String manualSource = null;
         try {
             run(url, quality, output, manualSource);

@@ -115,9 +115,9 @@ public final class JavdayDownloader {
 
     public static void main(String[] args) {
         // Javday 範例下載：https://javday.app/videos/PRED913/
-        String url = "https://javday.app/videos/START690/";
+        String url = "https://javday.app/videos/FNS283/";
         String quality = null;
-        String output = "START-690 ボクを癒すために張り切って攻めてくれるも… チ○ポ入れちゃったら視点もウツロになりながら感じまくり 癒しながら有能感をあげてくれる 実は自分の方がHしたくてたまらなかったボクのことが大好きな彼女-宮島めい.mp4";
+        String output = "FNS-283 性欲の高鳴りは彼女のくびれ巨乳の所為。初めて迎えた夜が終わっても僕たちはヤリ続けた。 浜辺やよい.mp4";
         String manualSource = null;
         try {
             run(url, quality, output, manualSource);
